@@ -43,13 +43,43 @@ def parse_course_name(full_name: Optional[str]) -> Tuple[str, str]:
     return full_name, ""
 
 
+# A few activities have a code made of one letter and four digits ("A3688"),
+# which does not fit the integer `codice_gomp` column. They are stored in a
+# range no numeric GOMP code reaches (those top out below 10 million):
+# base + letter position (A=1) * 1_000_000 + digits, so A3688 -> 1901003688.
+LETTER_CODE_BASE = 1_900_000_000
+LETTER_CODE_STEP = 1_000_000
+
+
+def activity_code_to_gomp(code: str) -> int:
+    """Return the integer `codice_gomp` for a source activityCode.
+
+    Raises ValueError when the code is neither numeric nor letter + 4 digits.
+    """
+    if re.fullmatch(r"[A-Z][0-9]{4}", code):
+        letter = ord(code[0]) - ord("A") + 1
+        return LETTER_CODE_BASE + letter * LETTER_CODE_STEP + int(code[1:])
+    # int() alone would read the source code "1015446_2" as 10154462.
+    if not re.fullmatch(r"[0-9]+", code):
+        raise ValueError(f"activityCode non riconosciuto: {code}")
+    return int(code)
+
+
+def gomp_to_activity_code(codice_gomp: int) -> str:
+    """Inverse of activity_code_to_gomp, to query the source API."""
+    if codice_gomp < LETTER_CODE_BASE:
+        return str(codice_gomp)
+    letter, digits = divmod(codice_gomp - LETTER_CODE_BASE, LETTER_CODE_STEP)
+    return f"{chr(ord('A') + letter - 1)}{digits:04d}"
+
+
 def parse_insegnamento_data(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     raw_code = item.get("activityCode")
     if not raw_code:
         return None
 
     try:
-        codice_gomp = int(raw_code)
+        codice_gomp = activity_code_to_gomp(str(raw_code))
     except ValueError:
         return None
 

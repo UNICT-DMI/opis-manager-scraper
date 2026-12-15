@@ -346,17 +346,17 @@ def delete_insegnamento_if_orphan(insegnamento_internal_id: int) -> bool:
             return False
 
 
-def get_processed_activity_codes(
+def get_processed_insegnamento_ids(
     corso_internal_id: int, anno_accademico: str
 ) -> set[int]:
-    """Return codice_gomp values that already have schede_opis data for this course."""
+    """Return the insegnamento ids that already have schede_opis for this course."""
     with _db_lock:
         if not _connection:
             return set()
         try:
             cursor = _connection.cursor()
             cursor.execute(
-                """SELECT i.codice_gomp FROM insegnamento i
+                """SELECT i.id FROM insegnamento i
                    JOIN schede_opis s ON s.id_insegnamento = i.id
                    WHERE i.id_cds = %s AND i.anno_accademico = %s""",
                 (corso_internal_id, anno_accademico),
@@ -405,12 +405,13 @@ def find_course_id(course_unict_id: str, anno_accademico: str) -> int:
             return -1
 
 
-def find_insegnamento_id(
+def find_insegnamento_id(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     codice_gomp: int,
     anno_accademico: str,
     docente: str,
     id_modulo: int,
     course_unict_id: str,
+    nome_modulo: str | None = None,
 ) -> int:
     with _db_lock:
         if not _connection:
@@ -422,6 +423,7 @@ def find_insegnamento_id(
                    JOIN corso_di_studi c ON i.id_cds = c.id
                    WHERE i.codice_gomp = %s AND i.anno_accademico = %s
                    AND i.docente = %s AND i.id_modulo = %s
+                   AND i.nome_modulo <=> %s
                    AND c.unict_id = %s AND c.anno_accademico = %s
                    LIMIT 1""",
                 (
@@ -429,6 +431,7 @@ def find_insegnamento_id(
                     anno_accademico,
                     docente,
                     id_modulo,
+                    nome_modulo,
                     course_unict_id,
                     anno_accademico,
                 ),

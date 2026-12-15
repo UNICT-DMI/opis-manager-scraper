@@ -1,7 +1,7 @@
 import logging
 import os
 import threading
-from typing import List
+from typing import List, Optional
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -9,6 +9,7 @@ from urllib3.util.retry import Retry
 
 from src.models import CorsoDiStudi, Dipartimento, Insegnamento, SchedaOpis
 from src.transformers import (
+    gomp_to_activity_code,
     parse_course_name,
     parse_insegnamento_data,
     parse_scheda_opis_data,
@@ -150,6 +151,14 @@ def get_activities(year: int, dept_code: int, course_code: str) -> List[Insegnam
 
     items = data.get("data", [])
 
+    # Teachings whose data the source refuses to show. The refusal in
+    # getQuestions depends on the exact partCode, so this list is the only
+    # reliable signal.
+    withheld = {
+        (x.get("activityCode"), x.get("partName"), x.get("professorTaxCode"))
+        for x in data.get("noLink") or []
+    }
+
     insegnamenti = []
     formatted_year = f"{year}/{year + 1}"
 
@@ -160,7 +169,7 @@ def get_activities(year: int, dept_code: int, course_code: str) -> List[Insegnam
         if not insegnamento_data:
             logger.warning(
                 "      [SKIP MATERIA] '%s' ignorata. "
-                "Codice GOMP vuoto o alfanumerico: %s",
+                "Codice GOMP vuoto o non riconosciuto: %s",
                 item.get("activityName"),
                 item.get("activityCode"),
             )
@@ -177,14 +186,25 @@ def get_activities(year: int, dept_code: int, course_code: str) -> List[Insegnam
             id_modulo=insegnamento_data["id_modulo"],
             nome_modulo=insegnamento_data["nome_modulo"],
             ssd=insegnamento_data["ssd"],
+            withheld=(
+                item.get("activityCode"),
+                item.get("partName"),
+                item.get("professorTaxCode"),
+            )
+            in withheld,
         )
         insegnamenti.append(insegnamento)
 
     return insegnamenti
 
 
-def get_questions(
-    year: int, dept_code: int, course_code: str, activity_code: int, professor_tax: str
+def get_questions(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    year: int,
+    dept_code: int,
+    course_code: str,
+    activity_code: int,
+    professor_tax: str,
+    nome_modulo: Optional[str] = None,
 ) -> List[SchedaOpis]:
 
     url = f"{BASE_URL}/getQuestions"
@@ -194,8 +214,10 @@ def get_questions(
         "academicYear": year,
         "departmentCode": str(dept_code),
         "courseCode": course_code,
-        "activityCode": str(activity_code),
-        "partCode": "null",
+        "activityCode": gomp_to_activity_code(activity_code),
+        # The source identifies a module by its name. "null" on a teaching with
+        # modules returns the sum of all the modules of that teacher.
+        "partCode": "null" if nome_modulo is None else nome_modulo,
         "professor": professor_tax,
     }
 
@@ -209,6 +231,13 @@ def get_questions(
                 f"Errore API Schede Opis (Activity: {activity_code}, "
                 f"Corso: {course_code}, Dip: {dept_code}, Anno: {year}): {e}"
             ) from e
+
+    if data.get("success") is False:
+        raise ApiError(
+            f"Schede Opis rifiutate (Activity: {activity_code}, "
+            f"Corso: {course_code}, Dip: {dept_code}, Anno: {year}): "
+            f"{data.get('message')}"
+        )
 
     schede_opis_data = parse_scheda_opis_data(data)
 

@@ -27,6 +27,8 @@ class Insegnamento:
     docente: str
     # Campo Transitorio
     professor_tax: str
+    # Campo Transitorio: la fonte elenca l'insegnamento ma ne nega i dati (noLink)
+    withheld: bool = False
 
     anno: str = ""
     semestre: str = ""
