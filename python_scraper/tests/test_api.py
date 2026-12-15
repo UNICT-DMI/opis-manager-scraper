@@ -283,7 +283,7 @@ def test_get_courses_api_failure(
                     "SSDsigla": "INF/01",
                 },
                 {
-                    "activityCode": "A3688",
+                    "activityCode": "AB-12",
                     "activityName": "MATERIA SPORCA",
                     "professorName": "MARIO",
                     "professorLastName": "ROSSI",
@@ -359,6 +359,40 @@ def test_get_activities_api_failure(
     assert actual_payload["departmentCode"] == str(dept_code)
     assert actual_payload["courseCode"] == course_code
     assert actual_payload["surveys"] == ""
+
+
+def test_get_activities_flags_only_the_withheld_module(mocker: MockerFixture) -> None:
+    # arrange
+    def item(part_name: str) -> Dict[str, Any]:
+        return {
+            "activityCode": "1010767",
+            "activityName": "SANITA' PUBBLICA",
+            "professorName": "MARIO",
+            "professorLastName": "ROSSI",
+            "professorTaxCode": "TAX",
+            "partName": part_name,
+        }
+
+    mock_post = mocker.patch("src.api_client.session.post")
+    mock_post.return_value.json.return_value = {
+        "data": [item("IGIENE"), item("MEDICINA DEL LAVORO")],
+        "noLink": [
+            {
+                "activityCode": "1010767",
+                "partName": "IGIENE",
+                "professorTaxCode": "TAX",
+            }
+        ],
+    }
+
+    # act
+    result = get_activities(2025, 190141, "W82")
+
+    # assert
+    assert [(a.nome_modulo, a.withheld) for a in result] == [
+        ("IGIENE", True),
+        ("MEDICINA DEL LAVORO", False),
+    ]
 
 
 # TESTS get_questions
@@ -490,3 +524,25 @@ def test_get_questions_failure(
     assert actual_payload["activityCode"] == str(case.activity_code)
     assert actual_payload["professor"] == case.prof_tax
     assert actual_payload["surveys"] == ""
+
+
+def test_get_questions_sends_module_name_and_source_code(mocker: MockerFixture) -> None:
+    mock_post = mocker.patch("src.api_client.session.post")
+    mock_post.return_value.json.return_value = {"success": True, "clusterData": []}
+
+    get_questions(2025, 190141, "W82", 1901003688, "TAX", "MODULO 1")
+
+    payload = mock_post.call_args.kwargs["json"]
+    assert payload["activityCode"] == "A3688"
+    assert payload["partCode"] == "MODULO 1"
+
+
+def test_get_questions_raises_when_source_refuses(mocker: MockerFixture) -> None:
+    mock_post = mocker.patch("src.api_client.session.post")
+    mock_post.return_value.json.return_value = {
+        "success": False,
+        "message": "Questo dato non è visualizzabile",
+    }
+
+    with pytest.raises(ApiError, match="non è visualizzabile"):
+        get_questions(2025, 190141, "W82", 1010767, "TAX")

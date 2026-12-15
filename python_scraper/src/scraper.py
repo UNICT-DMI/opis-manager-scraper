@@ -21,7 +21,7 @@ from src.database import (
     delete_insegnamento_if_orphan,
     find_department_id,
     find_insegnamento_id,
-    get_processed_activity_codes,
+    get_processed_insegnamento_ids,
     insert_course,
     insert_department,
     insert_insegnamento,
@@ -30,6 +30,7 @@ from src.database import (
 )
 from src.failure_tracker import clear_failures, log_failure, read_failures
 from src.models import CorsoDiStudi, Dipartimento, Insegnamento, SchedaOpis
+from src.transformers import gomp_to_activity_code
 
 logger = logging.getLogger(__name__)
 load_dotenv()
@@ -99,20 +100,30 @@ def process_activity(
                 caller must keep the parent insegnamento row so the retry
                 pass can attach schede later via find_insegnamento_id.
         (act, []) — call succeeded but the source has no Likert data for
-                    this activity (low-response privacy threshold, or
-                    teacher tax code missing). Caller may delete the
-                    orphan insegnamento row immediately.
+                    this activity (low-response privacy threshold, data
+                    withheld by the source, or teacher tax code missing).
+                    Caller may delete the orphan insegnamento row
+                    immediately.
         (act, [scheda]) — schede ready to insert.
     """
     if not activity.professor_tax:
         logger.warning("      [SKIP] %s: codice docente mancante.", activity.nome)
         return activity, []
 
+    if activity.withheld:
+        logger.info("      [SKIP] %s: dati non visualizzabili.", activity.nome)
+        return activity, []
+
     logger.info("      [FETCH] %s...", activity.nome)
 
     try:
         schede_opis = get_questions(
-            year, dept_code, course_code, activity.codice_gomp, activity.professor_tax
+            year,
+            dept_code,
+            course_code,
+            activity.codice_gomp,
+            activity.professor_tax,
+            activity.nome_modulo,
         )
     except ApiError as e:
         logger.error("      [ERRORE API] %s: %s", activity.nome, e)
@@ -126,6 +137,7 @@ def process_activity(
                 "professor_tax": activity.professor_tax,
                 "docente": activity.docente,
                 "id_modulo": activity.id_modulo,
+                "nome_modulo": activity.nome_modulo,
             },
         )
         return None
@@ -199,8 +211,8 @@ def _consume_activity_future(future, ins_id: int) -> None:
         if schede_opis:
             insert_schede_opis(schede_opis, ins_id)
         else:
-            # Source confirmed empty (privacy threshold or missing prof
-            # tax). Drop the orphan row so it doesn't surface as an empty
+            # Source confirmed empty (privacy threshold, withheld data or
+            # missing prof tax). Drop the orphan row so it doesn't surface as an empty
             # teaching.
             delete_insegnamento_if_orphan(ins_id)
     except RuntimeError as e:
@@ -248,7 +260,11 @@ def _scrape_course(
     activity_filter = _parse_csv_codes(FILTER_ACTIVITY_CODES)
     if activity_filter is not None:
         before = len(activities)
-        activities = [a for a in activities if str(a.codice_gomp) in activity_filter]
+        activities = [
+            a
+            for a in activities
+            if gomp_to_activity_code(a.codice_gomp) in activity_filter
+        ]
         logger.info(
             "Filtro FILTER_ACTIVITY_CODES: %d/%d attività in %s.",
             len(activities),
@@ -266,8 +282,9 @@ def _scrape_course(
 
     activities = assign_channels(activities)
 
-    # Resume: skip already-processed activities
-    processed_codes = get_processed_activity_codes(
+    # Resume: skip already-processed activities. Keyed on the row, not on
+    # codice_gomp, which is shared by modules and teachers with their own data.
+    processed_ids = get_processed_insegnamento_ids(
         corso_internal_id, course.anno_accademico
     )
 
@@ -276,7 +293,7 @@ def _scrape_course(
         ins_id = insert_insegnamento(activity, corso_internal_id)
         if ins_id == -1:
             continue
-        if activity.codice_gomp not in processed_codes:
+        if ins_id not in processed_ids:
             to_process.append((activity, ins_id))
 
     if not to_process:
@@ -398,7 +415,11 @@ def process_course(
 
     activity_filter = _parse_csv_codes(FILTER_ACTIVITY_CODES)
     if activity_filter is not None:
-        activities = [a for a in activities if str(a.codice_gomp) in activity_filter]
+        activities = [
+            a
+            for a in activities
+            if gomp_to_activity_code(a.codice_gomp) in activity_filter
+        ]
         if not activities:
             return
 
@@ -409,7 +430,7 @@ def process_course(
 
     activities = assign_channels(activities)
 
-    processed_codes = get_processed_activity_codes(
+    processed_ids = get_processed_insegnamento_ids(
         corso_internal_id, course.anno_accademico
     )
 
@@ -418,7 +439,7 @@ def process_course(
         ins_id = insert_insegnamento(activity, corso_internal_id)
         if ins_id == -1:
             continue
-        if activity.codice_gomp not in processed_codes:
+        if ins_id not in processed_ids:
             to_process.append((activity, ins_id))
 
     if not to_process:
@@ -589,7 +610,12 @@ def _retry_single_question(year: int, formatted_year: str, failure: dict) -> Non
 
     try:
         schede_opis = get_questions(
-            year, dept_code, course_code, activity_code, professor_tax
+            year,
+            dept_code,
+            course_code,
+            activity_code,
+            professor_tax,
+            failure.get("nome_modulo"),
         )
     except ApiError as e:
         logger.error("[RETRY FAIL] questions %d: %s", activity_code, e)
@@ -602,6 +628,7 @@ def _retry_single_question(year: int, formatted_year: str, failure: dict) -> Non
         docente=failure.get("docente", ""),
         id_modulo=failure.get("id_modulo", 0),
         course_unict_id=course_code,
+        nome_modulo=failure.get("nome_modulo"),
     )
 
     if insegnamento_id == -1:

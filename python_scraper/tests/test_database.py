@@ -408,32 +408,33 @@ def test_delete_insegnamento_if_orphan_logs_db_error(
 
 
 # ---------------------------------------------------------------------------
-# get_processed_activity_codes
+# get_processed_insegnamento_ids
 # ---------------------------------------------------------------------------
 
 
-def test_get_processed_activity_codes_returns_set(mock_db_connection) -> None:
+def test_get_processed_insegnamento_ids_returns_set(mock_db_connection) -> None:
     _, mock_cursor = mock_db_connection
     mock_cursor.fetchall.return_value = [(101,), (102,), (103,)]
 
-    result = database.get_processed_activity_codes(42, "2024/2025")
+    result = database.get_processed_insegnamento_ids(42, "2024/2025")
 
     assert result == {101, 102, 103}
+    assert "SELECT i.id " in mock_cursor.execute.call_args.args[0]
 
 
-def test_get_processed_activity_codes_empty_set_on_db_error(
+def test_get_processed_insegnamento_ids_empty_set_on_db_error(
     mock_db_connection, caplog
 ) -> None:
     _, mock_cursor = mock_db_connection
     mock_cursor.execute.side_effect = mysql.connector.Error("Errore DB")
 
-    assert database.get_processed_activity_codes(42, "2024/2025") == set()
+    assert database.get_processed_insegnamento_ids(42, "2024/2025") == set()
     assert "lookup attività processate" in caplog.text
 
 
-def test_get_processed_activity_codes_no_connection() -> None:
+def test_get_processed_insegnamento_ids_no_connection() -> None:
     database.set_connection(None)
-    assert database.get_processed_activity_codes(42, "2024/2025") == set()
+    assert database.get_processed_insegnamento_ids(42, "2024/2025") == set()
 
 
 # ---------------------------------------------------------------------------

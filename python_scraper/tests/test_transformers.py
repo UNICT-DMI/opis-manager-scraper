@@ -3,6 +3,8 @@ from typing import Any, Optional
 import pytest
 
 from src.transformers import (
+    activity_code_to_gomp,
+    gomp_to_activity_code,
     parse_course_name,
     parse_insegnamento_data,
     parse_scheda_opis_data,
@@ -152,6 +154,25 @@ def test_parse_course_name(
         (
             {
                 "activityCode": "A3688",
+                "activityName": "STORIA D'IMPRESA",
+                "professorName": "ANNA",
+                "professorLastName": "BIANCHI",
+                "professorTaxCode": "",
+            },
+            {
+                "codice_gomp": 1901003688,
+                "nome": "STORIA D'IMPRESA",
+                "docente": "BIANCHI ANNA",
+                "canale": "no",
+                "id_modulo": 0,
+                "nome_modulo": None,
+                "ssd": None,
+                "professor_tax": "",
+            },
+        ),
+        (
+            {
+                "activityCode": "AB-12",
                 "activityName": "MATERIA DA SALTARE",
             },
             None,
@@ -181,6 +202,26 @@ def test_parse_insegnamento_data(
 
     # assert
     assert result == expected_dict
+
+
+@pytest.mark.parametrize(
+    "code, codice_gomp",
+    [
+        ("1014456", 1014456),
+        ("A3688", 1901003688),
+        ("B0001", 1902000001),
+        ("Z9999", 1926009999),
+    ],
+)
+def test_activity_code_round_trip(code: str, codice_gomp: int) -> None:
+    assert activity_code_to_gomp(code) == codice_gomp
+    assert gomp_to_activity_code(codice_gomp) == code
+
+
+@pytest.mark.parametrize("code", ["AB123", "A368", "A36888", "a3688", "1015446_2"])
+def test_activity_code_to_gomp_rejects_unknown_formats(code: str) -> None:
+    with pytest.raises(ValueError):
+        activity_code_to_gomp(code)
 
 
 @pytest.fixture

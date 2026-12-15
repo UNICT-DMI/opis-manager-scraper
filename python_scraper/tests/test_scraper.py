@@ -163,6 +163,27 @@ def test_process_activity_skips_when_no_professor_tax() -> None:
     assert result == (activity, [])
 
 
+def test_process_activity_does_not_query_withheld_data(mocker) -> None:
+    get_questions = mocker.patch("src.scraper.get_questions")
+    activity = _make_insegnamento(withheld=True)
+
+    assert process_activity(2024, 7, "C1", activity) == (activity, [])
+    get_questions.assert_not_called()
+
+
+def test_process_activity_queries_and_logs_the_module(mocker) -> None:
+    get_questions = mocker.patch(
+        "src.scraper.get_questions", side_effect=ApiError("nope")
+    )
+    log_failure = mocker.patch("src.scraper.log_failure")
+    activity = _make_insegnamento(nome_modulo="Lab")
+
+    process_activity(2024, 7, "C1", activity)
+
+    get_questions.assert_called_once_with(2024, 7, "C1", 1010, "TAX123", "Lab")
+    assert log_failure.call_args.args[1]["nome_modulo"] == "Lab"
+
+
 def test_process_activity_returns_schede_on_success(mocker) -> None:
     schede = [_make_scheda()]
     mocker.patch("src.scraper.get_questions", return_value=schede)
@@ -345,7 +366,7 @@ def test_scrape_course_processes_activities_via_pool(mocker) -> None:
     mocker.patch("src.scraper.insert_course", return_value=22)
     mocker.patch("src.scraper.get_activities", return_value=[activity])
     mocker.patch("src.scraper.insert_insegnamento", return_value=99)
-    mocker.patch("src.scraper.get_processed_activity_codes", return_value=set())
+    mocker.patch("src.scraper.get_processed_insegnamento_ids", return_value=set())
     schede = [_make_scheda()]
     mocker.patch("src.scraper.process_activity", return_value=(activity, schede))
     insert_schede = mocker.patch("src.scraper.insert_schede_opis")
@@ -362,13 +383,34 @@ def test_scrape_course_skips_already_processed(mocker) -> None:
     mocker.patch("src.scraper.insert_course", return_value=22)
     mocker.patch("src.scraper.get_activities", return_value=[activity])
     mocker.patch("src.scraper.insert_insegnamento", return_value=99)
-    mocker.patch("src.scraper.get_processed_activity_codes", return_value={42})
+    mocker.patch("src.scraper.get_processed_insegnamento_ids", return_value={99})
     process_activity_mock = mocker.patch("src.scraper.process_activity")
     teach_bar = MagicMock()
 
     _scrape_course(2024, 7, _make_corso(), 11, teach_bar)
 
     process_activity_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("run", ["scrape", "retry"])
+def test_resume_fetches_the_missing_module_of_a_processed_code(mocker, run) -> None:
+    done = _make_insegnamento(nome_modulo="Teoria")
+    missing = _make_insegnamento(nome_modulo="Lab")
+    mocker.patch("src.scraper.insert_course", return_value=22)
+    mocker.patch("src.scraper.get_activities", return_value=[done, missing])
+    mocker.patch("src.scraper.insert_insegnamento", side_effect=[98, 99])
+    mocker.patch("src.scraper.get_processed_insegnamento_ids", return_value={98})
+    mocker.patch("src.scraper.delete_insegnamento_if_orphan")
+    process_activity_mock = mocker.patch(
+        "src.scraper.process_activity", return_value=(missing, [])
+    )
+
+    if run == "scrape":
+        _scrape_course(2024, 7, _make_corso(), 11, MagicMock())
+    else:
+        process_course(2024, 7, _make_corso(), 11)
+
+    process_activity_mock.assert_called_once_with(2024, 7, "C1", missing)
 
 
 def test_scrape_course_applies_activity_filter(mocker, monkeypatch) -> None:
@@ -389,7 +431,7 @@ def test_scrape_course_skips_insegnamento_insert_failure(mocker) -> None:
     mocker.patch("src.scraper.insert_course", return_value=22)
     mocker.patch("src.scraper.get_activities", return_value=[activity])
     mocker.patch("src.scraper.insert_insegnamento", return_value=-1)
-    mocker.patch("src.scraper.get_processed_activity_codes", return_value=set())
+    mocker.patch("src.scraper.get_processed_insegnamento_ids", return_value=set())
     process_activity_mock = mocker.patch("src.scraper.process_activity")
     teach_bar = MagicMock()
 
@@ -483,7 +525,7 @@ def test_process_course_runs_pool(mocker) -> None:
     mocker.patch("src.scraper.insert_course", return_value=22)
     mocker.patch("src.scraper.get_activities", return_value=[activity])
     mocker.patch("src.scraper.insert_insegnamento", return_value=99)
-    mocker.patch("src.scraper.get_processed_activity_codes", return_value=set())
+    mocker.patch("src.scraper.get_processed_insegnamento_ids", return_value=set())
     schede = [_make_scheda()]
     mocker.patch("src.scraper.process_activity", return_value=(activity, schede))
     insert_schede = mocker.patch("src.scraper.insert_schede_opis")
@@ -721,3 +763,20 @@ def test_retry_single_question_deletes_orphan_on_empty_schede(mocker) -> None:
     _retry_single_question(2024, "2024/2025", failure)
 
     delete.assert_called_once_with(42)
+
+
+def test_retry_single_question_targets_the_failed_module(mocker) -> None:
+    get_questions = mocker.patch("src.scraper.get_questions", return_value=[])
+    find_id = mocker.patch("src.scraper.find_insegnamento_id", return_value=-1)
+    failure = {
+        "dept_code": 7,
+        "course_code": "C1",
+        "activity_code": 5,
+        "professor_tax": "T",
+        "nome_modulo": "Lab",
+    }
+
+    _retry_single_question(2024, "2024/2025", failure)
+
+    get_questions.assert_called_once_with(2024, 7, "C1", 5, "T", "Lab")
+    assert find_id.call_args.kwargs["nome_modulo"] == "Lab"
